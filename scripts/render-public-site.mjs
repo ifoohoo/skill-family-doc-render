@@ -950,13 +950,14 @@ async function assertPublicSitePublishingContract(root, repo) {
     }
   }
 
+  const sourceRoot = await repoSourceRoot(root, repo);
+
   if (site.pagesUrl !== undefined) {
     if (!isValidHttpsPagesUrl(site.pagesUrl)) {
       violations.push(
         `site.pagesUrl "${site.pagesUrl}" 非法：必须为有效的 https:// GitHub Pages 访问地址（如 "https://<owner>.github.io/<id>-site/"）`,
       );
     } else {
-      const sourceRoot = await repoSourceRoot(root, repo);
       const readmePaths = Array.isArray(site.publicReadmePaths) && site.publicReadmePaths.length
         ? site.publicReadmePaths
         : ['README.md'];
@@ -983,9 +984,106 @@ async function assertPublicSitePublishingContract(root, repo) {
     }
   }
 
+  // 版本源同版强校验、随包 USER-GUIDE.md 覆盖闭环及可选 exports 公开能力面校验
+  if (site.versionSources && typeof site.versionSources === 'object') {
+    const { values } = await loadVersionSources(sourceRoot, repo);
+    const releaseBySource = new Map();
+    const publicPkgBySource = new Map();
+    const pkgDocsBySource = new Map();
+
+    for (const item of values) {
+      if (item.pointer !== '/version') continue;
+      const def = site.versionSources[item.token] || {};
+      const hasAffix = Boolean(def.prefix || def.suffix);
+      const normalizedSource = posix.normalize(item.source.replaceAll('\\', '/'));
+      const base = posix.basename(normalizedSource);
+      if (base === 'release.json') {
+        const prev = releaseBySource.get(normalizedSource);
+        if (!prev || (prev.hasAffix && !hasAffix)) {
+          releaseBySource.set(normalizedSource, { ...item, normalizedSource, hasAffix });
+        }
+      } else if (base === 'package.json') {
+        let pkgDoc = pkgDocsBySource.get(normalizedSource);
+        if (!pkgDoc) {
+          pkgDoc = JSON.parse(await readFileContained(sourceRoot, normalizedSource, { encoding: 'utf8' }));
+          pkgDocsBySource.set(normalizedSource, pkgDoc);
+        }
+        if (pkgDoc && pkgDoc.private !== true) {
+          const prev = publicPkgBySource.get(normalizedSource);
+          if (!prev || (prev.hasAffix && !hasAffix)) {
+            publicPkgBySource.set(normalizedSource, { ...item, normalizedSource, pkgDoc, hasAffix });
+          }
+        }
+      }
+    }
+
+    const releaseEntries = [...releaseBySource.values()];
+    const publicPkgEntries = [...publicPkgBySource.values()];
+
+    for (const relEntry of releaseEntries) {
+      for (const pkgEntry of publicPkgEntries) {
+        if (String(relEntry.value) !== String(pkgEntry.value)) {
+          violations.push(
+            `站点发布版本源 ${relEntry.token}（${relEntry.normalizedSource}=${relEntry.value}）与公开包版本源 ${pkgEntry.token}（${pkgEntry.normalizedSource}=${pkgEntry.value}）不一致：请保持站点发布版本与主包版本完全一致后再渲染与发版`,
+          );
+        }
+      }
+    }
+
+    if (site.coverage && publicPkgEntries.length) {
+      const { snapshot } = await computeCoverageSnapshot(sourceRoot, repo);
+      const coveredPaths = new Set(snapshot.inputs.map((entry) => entry.path));
+      let siteTextCorpus = null;
+
+      for (const pkgEntry of publicPkgEntries) {
+        const pkgDir = posix.dirname(pkgEntry.normalizedSource);
+        const guideRel = pkgDir === '.' ? 'USER-GUIDE.md' : `${pkgDir}/USER-GUIDE.md`;
+        const guideAbs = await containedOrConfig(sourceRoot, guideRel, repo.name, 'USER-GUIDE.md');
+        if (existsSync(guideAbs) && (await stat(guideAbs)).isFile() && !coveredPaths.has(guideRel)) {
+          violations.push(
+            `公开包随包手册 ${guideRel} 尚未纳入 site.coverage.inputs：请将其加入覆盖输入列表，避免手册大改后绕过文档站覆盖检查`,
+          );
+        }
+
+        const pkgExports = pkgEntry.pkgDoc?.exports;
+        if (site.coverage.checkPackageExports === true && pkgExports && typeof pkgExports === 'object' && !Array.isArray(pkgExports)) {
+          if (siteTextCorpus === null) {
+            const pagesDoc = await readJsonContained(sourceRoot, join(site.dir, site.pages), 'pages.json', repo.name);
+            const parts = [];
+            for (const page of pagesDoc.pages) {
+              const mdRel = join(site.dir, `${page.id}.md`);
+              const htmlRel = join(site.dir, `${page.id}.html`);
+              if (existsSync(resolve(sourceRoot, mdRel))) {
+                parts.push(await readFileContained(sourceRoot, mdRel, { encoding: 'utf8' }));
+              } else if (existsSync(resolve(sourceRoot, htmlRel))) {
+                parts.push(await readFileContained(sourceRoot, htmlRel, { encoding: 'utf8' }));
+              }
+            }
+            siteTextCorpus = parts.join('\n');
+          }
+          const pkgName = String(pkgEntry.pkgDoc.name || '').trim();
+          const missingSubpaths = [];
+          for (const exportKey of Object.keys(pkgExports)) {
+            if (!exportKey.startsWith('./') || exportKey === './package.json' || pkgExports[exportKey] === null) continue;
+            const subpath = exportKey.replace(/^\.\//, '');
+            const fullImport = pkgName ? `${pkgName}/${subpath}` : exportKey;
+            if (!siteTextCorpus.includes(fullImport) && !siteTextCorpus.includes(exportKey)) {
+              missingSubpaths.push(fullImport);
+            }
+          }
+          if (missingSubpaths.length) {
+            violations.push(
+              `公开包 ${pkgName || pkgEntry.normalizedSource} 存在未写入公开文档站的子路径导出（共 ${missingSubpaths.length} 项）：${missingSubpaths.join('、')}`,
+            );
+          }
+        }
+      }
+    }
+  }
+
   if (violations.length) {
     throw new RenderError(
-      `[render-public-site] ${repo.name}: 独立公开文档站命名与 Pages 入口检查未通过:\n  - ${violations.join('\n  - ')}`,
+      `[render-public-site] ${repo.name}: 公开文档站发布与覆盖合同检查未通过:\n  - ${violations.join('\n  - ')}`,
       1,
     );
   }

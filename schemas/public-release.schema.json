@@ -114,6 +114,10 @@
                     "uniqueItems": true,
                     "description": "相对 repo.source 的产品输入路径或通配模式（仅支持 * 与 **），每项至少匹配一个文件。",
                     "items": { "type": "string", "minLength": 1, "pattern": "^[^?\\[\\]{}()!]+$" }
+                  },
+                  "checkPackageExports": {
+                    "type": "boolean",
+                    "description": "启用后校验 versionSources 中绑定的公开包 package.json#exports 子路径导出均已在站点正文出现。"
                   }
                 }
               },

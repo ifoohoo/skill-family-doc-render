@@ -1,5 +1,13 @@
 # 变更日志
 
+## 0.8.0
+
+### 新增机制与质量门禁
+
+- **站点发布版本源同版强校验（`--check-project`）**：当 `site.versionSources` 同时绑定独立站点版本文件（`release.json#/version`）与公开包 `package.json#/version` 时，自动拦截版本号不一致（退出码 `1`），防止文档站发布版本滞后于主包版本。
+- **随包 `USER-GUIDE.md` 覆盖闭环校验**：当 `site.versionSources` 绑定的公开包目录内附带 `USER-GUIDE.md` 时，`--check-project` 自动核验其已纳入 `site.coverage.inputs`，防止操作手册大幅演进却绕过文档站覆盖检查。
+- **公开子路径导出覆盖开关（`site.coverage.checkPackageExports`）**：在 `public-release.schema.json` 新增可选布尔项 `checkPackageExports`，启用后自动核对公开包 `package.json#exports` 中的全部子路径导出均已在站点正文出现，缺项时直接拦截（退出码 `1`）。
+
 ## 0.7.2
 
 ### 变更
