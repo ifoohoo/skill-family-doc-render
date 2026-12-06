@@ -336,6 +336,61 @@
           frame.style.height = '76vh';
           frame.style.border = '0';
           diagramDialogBody.append(frame);
+        } else if (kind === 'inline-svg') {
+          const inlineSvg = btn.closest('.diagram-frame')?.querySelector('.diagram-body svg');
+          if (inlineSvg) {
+            const clone = inlineSvg.cloneNode(true);
+            const idMap = new Map();
+            for (const el of clone.querySelectorAll('[id]')) {
+              const oldId = el.getAttribute('id');
+              if (oldId) {
+                const nextId = `${oldId}-lb`;
+                idMap.set(oldId, nextId);
+                el.setAttribute('id', nextId);
+              }
+            }
+            if (idMap.size > 0) {
+              const rewriteUrl = (val) => val.replace(/url\(\s*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1\s*\)/g, (m, q, id) => (
+                idMap.has(id) ? `url(${q}#${idMap.get(id)}${q})` : m
+              ));
+              const refAttrs = ['fill', 'stroke', 'clip-path', 'mask', 'filter', 'marker-start', 'marker-mid', 'marker-end', 'style'];
+              for (const el of clone.querySelectorAll('*')) {
+                for (const attr of refAttrs) {
+                  const val = el.getAttribute(attr);
+                  if (val && val.includes('#')) el.setAttribute(attr, rewriteUrl(val));
+                }
+                for (const attr of ['href', 'xlink:href']) {
+                  const val = el.getAttribute(attr);
+                  if (val && val.startsWith('#') && idMap.has(val.slice(1))) {
+                    el.setAttribute(attr, `#${idMap.get(val.slice(1))}`);
+                  }
+                }
+                for (const attr of ['aria-labelledby', 'aria-describedby']) {
+                  const val = el.getAttribute(attr);
+                  if (val) {
+                    el.setAttribute(attr, val.split(/\s+/).map((tok) => (idMap.has(tok) ? idMap.get(tok) : tok)).join(' '));
+                  }
+                }
+              }
+              for (const styleEl of clone.querySelectorAll('style')) {
+                if (styleEl.textContent) {
+                  let cssText = rewriteUrl(styleEl.textContent);
+                  cssText = cssText.replace(/#([A-Za-z_][A-Za-z0-9_.:-]*)/g, (m, id) => (
+                    idMap.has(id) ? `#${idMap.get(id)}` : m
+                  ));
+                  styleEl.textContent = cssText;
+                }
+              }
+            }
+            diagramDialogBody.append(clone);
+          } else {
+            const img = document.createElement('img');
+            img.src = src;
+            img.alt = title;
+            img.style.width = '100%';
+            img.style.height = 'auto';
+            diagramDialogBody.append(img);
+          }
         } else {
           const img = document.createElement('img');
           img.src = src;

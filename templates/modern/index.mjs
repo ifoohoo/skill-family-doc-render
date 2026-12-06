@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { highlightCode } from '../../scripts/lib/highlight.mjs';
+import { assertSafeSvg } from '../../scripts/lib/svg-safety.mjs';
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const RESERVED_IDS = new Set(['content', 'editorial-main', 'doc-main']);
@@ -315,7 +316,283 @@ function normalizeModel(input) {
     pages: normalizedPages,
     home: normalizedPages.find((p) => p.isHome),
     assetHashes: input.assetHashes || {},
+    svgSources: input.svgSources || {},
   };
+}
+
+function splitTopLevelCsv(text) {
+  const parts = [];
+  let cur = '';
+  let paren = 0;
+  let bracket = 0;
+  let quote = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && i + 1 < text.length) { cur += text[++i]; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      if (end === -1) break;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === '(') paren += 1;
+    else if (ch === ')' && paren > 0) paren -= 1;
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']' && bracket > 0) bracket -= 1;
+    else if (ch === ',' && paren === 0 && bracket === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function rewriteCssIdRefs(selector, idMap) {
+  if (!idMap || !idMap.size) return selector;
+  return selector.replace(/#([A-Za-z_][A-Za-z0-9_.:-]*)/g, (full, id) => (
+    idMap.has(id) ? `#${idMap.get(id)}` : full
+  ));
+}
+
+function prefixSvgSelectors(selectorList, scopePrefix, idMap) {
+  return splitTopLevelCsv(selectorList)
+    .map((rawSel) => {
+      const sel = rewriteCssIdRefs(rawSel, idMap);
+      if (/^:root(?=[\s.#[:>+~]|$)/i.test(sel)) {
+        return `${scopePrefix}${sel.slice(5)}`;
+      }
+      if (/^svg(?=[\s.#[:>+~]|$)/i.test(sel)) {
+        return `${scopePrefix}${sel.slice(3)}`;
+      }
+      return `${scopePrefix} ${sel}`;
+    })
+    .join(', ');
+}
+
+function scanCssToken(css, start, stopChars) {
+  let quote = '';
+  for (let i = start; i < css.length; i += 1) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < css.length) { i += 1; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      if (end === -1) return css.length;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (stopChars.includes(ch)) return i;
+  }
+  return -1;
+}
+
+function scanCssBlockEnd(css, openBraceIdx) {
+  let depth = 1;
+  let quote = '';
+  for (let i = openBraceIdx + 1; i < css.length; i += 1) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < css.length) { i += 1; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      if (end === -1) return css.length;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function stripPrefersColorScheme(header, scheme) {
+  const clean = header.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\s+/g, ' ').trim();
+  const re = new RegExp(`\\(\\s*prefers-color-scheme\\s*:\\s*${scheme}\\s*\\)`, 'i');
+  if (!re.test(clean)) return null;
+  const rest = clean
+    .replace(/^@media\s+/i, '')
+    .replace(new RegExp(`\\band\\s+${re.source}`, 'i'), '')
+    .replace(new RegExp(`${re.source}\\s+and\\b`, 'i'), '')
+    .replace(re, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { originalClean: clean, remainingMedia: rest ? `@media ${rest}` : '' };
+}
+
+function transformSvgCssBlock(css, scopePrefix, idMap) {
+  let out = '';
+  let i = 0;
+  while (i < css.length) {
+    const wsMatch = /^\s+/.exec(css.slice(i));
+    if (wsMatch) {
+      out += wsMatch[0];
+      i += wsMatch[0].length;
+      continue;
+    }
+    if (css.startsWith('/*', i)) {
+      const end = css.indexOf('*/', i + 2);
+      if (end === -1) break;
+      i = end + 2;
+      continue;
+    }
+    if (css[i] === '@') {
+      const stopIdx = scanCssToken(css, i, '{;');
+      if (stopIdx === -1) break;
+      if (css[stopIdx] === ';') {
+        out += css.slice(i, stopIdx + 1);
+        i = stopIdx + 1;
+        continue;
+      }
+      const closeIdx = scanCssBlockEnd(css, stopIdx);
+      if (closeIdx === -1) break;
+      const header = css.slice(i, stopIdx).trim();
+      const inner = css.slice(stopIdx + 1, closeIdx);
+      const darkMedia = /^@media\b/i.test(header) ? stripPrefersColorScheme(header, 'dark') : null;
+      const lightMedia = (!darkMedia && /^@media\b/i.test(header)) ? stripPrefersColorScheme(header, 'light') : null;
+      if (darkMedia) {
+        const manualBody = transformSvgCssBlock(inner, `html[data-theme="dark"] ${scopePrefix}`, idMap);
+        const manualPart = darkMedia.remainingMedia ? `${darkMedia.remainingMedia} {\n${manualBody}\n}` : manualBody;
+        const systemBody = transformSvgCssBlock(inner, `html:not([data-theme]) ${scopePrefix}`, idMap);
+        out += `${manualPart}\n${darkMedia.originalClean} {\n${systemBody}\n}`;
+      } else if (lightMedia) {
+        const manualBody = transformSvgCssBlock(inner, `html[data-theme="light"] ${scopePrefix}`, idMap);
+        const manualPart = lightMedia.remainingMedia ? `${lightMedia.remainingMedia} {\n${manualBody}\n}` : manualBody;
+        const systemBody = transformSvgCssBlock(inner, `html:not([data-theme]) ${scopePrefix}`, idMap);
+        out += `${manualPart}\n${lightMedia.originalClean} {\n${systemBody}\n}`;
+      } else if (/^@(?:media|supports|layer|container|scope)\b/i.test(header)) {
+        out += `${header} {\n${transformSvgCssBlock(inner, scopePrefix, idMap)}\n}`;
+      } else {
+        out += `${header} {${inner}}`;
+      }
+      i = closeIdx + 1;
+      continue;
+    }
+    const openIdx = scanCssToken(css, i, '{');
+    if (openIdx === -1) break;
+    const closeIdx = scanCssBlockEnd(css, openIdx);
+    if (closeIdx === -1) break;
+    const selectors = css.slice(i, openIdx).trim();
+    const body = css.slice(openIdx + 1, closeIdx);
+    if (selectors) {
+      out += `${prefixSvgSelectors(selectors, scopePrefix, idMap)} {${body}}`;
+    }
+    i = closeIdx + 1;
+  }
+  return out;
+}
+
+function parseRootSvgTagRange(svg) {
+  const start = svg.search(/<svg(?=[\s/>])/i);
+  if (start === -1) return null;
+  let quote = '';
+  for (let i = start + 4; i < svg.length; i += 1) {
+    const ch = svg[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '>') {
+      const selfClosing = svg[i - 1] === '/';
+      const attrEnd = selfClosing ? i - 1 : i;
+      return { start, end: i + 1, attrStr: svg.slice(start + 4, attrEnd), selfClosing };
+    }
+  }
+  return null;
+}
+
+function scopeInlineSvg(rawSvg, rawScopeId, altText, assetPath = 'inline.svg') {
+  assertSafeSvg(rawSvg, assetPath);
+  const scopeId = /^[a-z0-9_-]+$/i.test(rawScopeId) ? rawScopeId : `sf-svg-${sha8(Buffer.from(rawSvg, 'utf8'))}`;
+  // Strip leading XML prolog and comments so we always target the real root <svg>
+  let svg = String(rawSvg || '')
+    .replace(/^\s*(?:<\?xml\s[^?]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*/i, '')
+    .replace(/(?:\s*<!--[\s\S]*?-->)*\s*$/i, '');
+
+  const rootRange = parseRootSvgTagRange(svg);
+  if (!rootRange) return null;
+
+  // Ensure viewBox exists so inline SVG scales properly and passes --check-layout;
+  // if missing viewBox and missing valid numeric width/height, fall back to <img>.
+  let rootAttrs = rootRange.attrStr;
+  if (!/\bviewBox\s*=/i.test(rootAttrs)) {
+    const wMatch = /\bwidth\s*=\s*(?:"\s*(\d+(?:\.\d+)?)(?:px)?\s*"|'\s*(\d+(?:\.\d+)?)(?:px)?\s*')/i.exec(rootAttrs);
+    const hMatch = /\bheight\s*=\s*(?:"\s*(\d+(?:\.\d+)?)(?:px)?\s*"|'\s*(\d+(?:\.\d+)?)(?:px)?\s*')/i.exec(rootAttrs);
+    const wNum = wMatch ? Number(wMatch[1] || wMatch[2]) : NaN;
+    const hNum = hMatch ? Number(hMatch[1] || hMatch[2]) : NaN;
+    if (Number.isFinite(wNum) && wNum > 0 && Number.isFinite(hNum) && hNum > 0) {
+      rootAttrs += ` viewBox="0 0 ${wNum} ${hNum}"`;
+    } else {
+      return null;
+    }
+  }
+
+  // Inject scope class + accessible role/label onto root <svg>
+  const ariaLabel = escapeHtml(altText || '架构示意图');
+  if (/\bclass\s*=\s*(["'])([\s\S]*?)\1/i.test(rootAttrs)) {
+    rootAttrs = rootAttrs.replace(/\bclass\s*=\s*(["'])([\s\S]*?)\1/i, (_m, q, cls) => (
+      `class=${q}${cls} sf-svg-inline ${scopeId}${q}`
+    ));
+  } else {
+    rootAttrs += ` class="sf-svg-inline ${scopeId}"`;
+  }
+  if (!/\brole\s*=/i.test(rootAttrs)) rootAttrs += ' role="img"';
+  if (!/\baria-label\s*=/i.test(rootAttrs)) rootAttrs += ` aria-label="${ariaLabel}"`;
+  svg = `${svg.slice(0, rootRange.start)}<svg${rootAttrs}${rootRange.selfClosing ? '/>' : '>'}${svg.slice(rootRange.end)}`;
+
+  // Strip comments inside SVG before ID & CSS rewrites so commented text never hijacks matches
+  svg = svg.replace(/<!--[\s\S]*?-->/g, '');
+
+  // 1. Namespace local IDs (including underscore-prefixed IDs) so multiple SVGs on one page never collide
+  const idMap = new Map();
+  for (const m of svg.matchAll(/\bid\s*=\s*(["'])([A-Za-z_][A-Za-z0-9_.:-]*)\1/g)) {
+    const oldId = m[2];
+    if (!idMap.has(oldId)) idMap.set(oldId, `${scopeId}-${oldId}`);
+  }
+  if (idMap.size > 0) {
+    svg = svg.replace(/\bid\s*=\s*(["'])([A-Za-z_][A-Za-z0-9_.:-]*)\1/g, (full, q, oldId) => (
+      idMap.has(oldId) ? `id=${q}${idMap.get(oldId)}${q}` : full
+    ));
+    svg = svg.replace(/url\(\s*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1\s*\)/g, (full, q, oldId) => (
+      idMap.has(oldId) ? `url(${q}#${idMap.get(oldId)}${q})` : full
+    ));
+    svg = svg.replace(/\b((?:xlink:)?href)\s*=\s*(["'])#([A-Za-z_][A-Za-z0-9_.:-]*)\2/g, (full, attr, q, oldId) => (
+      idMap.has(oldId) ? `${attr}=${q}#${idMap.get(oldId)}${q}` : full
+    ));
+    svg = svg.replace(/\b(aria-(?:labelledby|describedby))\s*=\s*(["'])([^"']*)\2/gi, (_full, attr, q, rawList) => {
+      const mapped = rawList.split(/\s+/).map((tok) => (idMap.has(tok) ? idMap.get(tok) : tok)).join(' ');
+      return `${attr}=${q}${mapped}${q}`;
+    });
+  }
+
+  // 2. Scope <style> blocks and bind dark/light media rules to html[data-theme]
+  svg = svg.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_full, attrs, cssBody) => {
+    const cleanCss = cssBody.replace(/^\s*<!\[CDATA\[/, '').replace(/\]\]>\s*$/, '');
+    const scopedCss = transformSvgCssBlock(cleanCss, `.${scopeId}`, idMap);
+    return `<style${attrs}>${scopedCss}</style>`;
+  });
+
+  return svg;
 }
 
 function firstParagraphText(blocks) {
@@ -506,6 +783,7 @@ function renderPage(model, page, templateHashes, searchHash8) {
 
   let codeCounter = 0;
   let tabGroupCounter = 0;
+  let diagramCounter = 0;
 
   function renderInline(content) {
     return (content || []).map((node) => {
@@ -596,14 +874,34 @@ function renderPage(model, page, templateHashes, searchHash8) {
       }
       case 'diagram': {
         const src = versionedUrl(block.src, model.assetHashes);
-        const isHtml = block.src.toLowerCase().endsWith('.html');
+        const lowerSrc = block.src.toLowerCase();
+        const isHtml = lowerSrc.endsWith('.html');
+        const isSvg = lowerSrc.endsWith('.svg');
         const height = block.height || 440;
         const title = block.title || block.alt || '架构示意图';
-        const body = isHtml
-          ? `<iframe class="diagram-embed" src="${escapeHtml(src)}" title="${escapeHtml(title)}" loading="lazy" sandbox="allow-scripts" style="height: min(${height}px, 72vh)"></iframe>`
-          : `<img src="${escapeHtml(src)}" alt="${escapeHtml(block.alt || title)}" loading="lazy">`;
+        const inlineSvgRaw = isSvg ? model.svgSources?.[block.src] : null;
+        let body;
+        let diagramKind = isHtml ? 'html' : 'svg';
+        if (isHtml) {
+          body = `<iframe class="diagram-embed" src="${escapeHtml(src)}" title="${escapeHtml(title)}" loading="lazy" sandbox="allow-scripts" style="height: min(${height}px, 72vh)"></iframe>`;
+        } else if (inlineSvgRaw) {
+          const hashPart = /^[a-z0-9_-]+$/i.test(model.assetHashes?.[block.src] || '')
+            ? model.assetHashes[block.src]
+            : sha8(Buffer.from(inlineSvgRaw, 'utf8'));
+          const scopeId = `sf-svg-${hashPart}-${diagramCounter}`;
+          const scopedSvg = scopeInlineSvg(inlineSvgRaw, scopeId, block.alt || title, block.src);
+          if (scopedSvg) {
+            diagramCounter += 1;
+            body = scopedSvg;
+            diagramKind = 'inline-svg';
+          } else {
+            body = `<img src="${escapeHtml(src)}" alt="${escapeHtml(block.alt || title)}" loading="lazy">`;
+          }
+        } else {
+          body = `<img src="${escapeHtml(src)}" alt="${escapeHtml(block.alt || title)}" loading="lazy">`;
+        }
         const caption = block.caption ? `<figcaption class="diagram-caption">${renderBlocks(block.caption)}</figcaption>` : '';
-        return `<figure class="diagram-frame"><div class="diagram-head"><span class="diagram-title">${escapeHtml(title)}</span><div class="diagram-actions"><button class="diagram-action-btn" type="button" data-diagram-expand="${escapeHtml(src)}" data-diagram-kind="${isHtml ? 'html' : 'svg'}" data-diagram-title="${escapeHtml(title)}" hidden>放大查看</button><a class="diagram-action-btn" href="${escapeHtml(src)}" target="_blank" rel="noopener noreferrer">新窗口打开 ↗</a></div></div><div class="diagram-body">${body}</div>${caption}</figure>`;
+        return `<figure class="diagram-frame"><div class="diagram-head"><span class="diagram-title">${escapeHtml(title)}</span><div class="diagram-actions"><button class="diagram-action-btn" type="button" data-diagram-expand="${escapeHtml(src)}" data-diagram-kind="${diagramKind}" data-diagram-title="${escapeHtml(title)}" hidden>放大查看</button><a class="diagram-action-btn" href="${escapeHtml(src)}" target="_blank" rel="noopener noreferrer">新窗口打开 ↗</a></div></div><div class="diagram-body">${body}</div>${caption}</figure>`;
       }
       case 'tabs': {
         const groupIdx = tabGroupCounter;
@@ -734,7 +1032,7 @@ function renderPage(model, page, templateHashes, searchHash8) {
     <div class="search-help"><span>↑ ↓ 选择 · Enter 跳转</span><span>Esc 关闭</span></div>
   </dialog>
   <dialog class="mobile-nav-dialog" id="doc-mobile-nav" aria-labelledby="doc-menu-title">
-    <div class="mobile-nav-head"><strong id="doc-menu-title">${escapeHtml(model.site.title)}</strong><button class="dialog-close" id="doc-close-menu" type="button">关闭</button></div>
+    <div class="mobile-nav-head"><div class="mobile-nav-brand"><strong id="doc-menu-title">${escapeHtml(model.site.title)}</strong>${versionBadge}</div><button class="dialog-close" id="doc-close-menu" type="button">关闭</button></div>
     <nav class="mobile-nav-body" aria-label="移动端文档目录">${nav}</nav>
   </dialog>
   <dialog class="diagram-dialog" id="doc-diagram-dialog" aria-labelledby="doc-diagram-dialog-title">

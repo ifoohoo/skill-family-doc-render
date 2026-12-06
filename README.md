@@ -26,7 +26,7 @@
 运行环境要求 Node.js `>=22.22.2 <23`。在官方 npm registry 确认目标版本可用后精确安装：
 
 ```sh
-npm install --save-exact skill-family-doc-render@0.8.0
+npm install --save-exact skill-family-doc-render@0.8.1
 ```
 
 运行时精确锁定 `marked@18.0.11`、`skill-family-contracts@0.39.0` 与 `skill-family-harness-node@0.39.0`。
@@ -37,39 +37,39 @@ npm install --save-exact skill-family-doc-render@0.8.0
 
 ```sh
 # 查看完整命令行参数与退出码说明
-npx skill-family-doc-render@0.8.0 --help
+npx skill-family-doc-render@0.8.1 --help
 
 # 渲染全部声明了 site 的仓库并写盘（也可加 --root <dir> 显式指定工作区根目录）
-npx skill-family-doc-render@0.8.0
-npx skill-family-doc-render@0.8.0 --root /path/to/workspace
+npx skill-family-doc-render@0.8.1
+npx skill-family-doc-render@0.8.1 --root /path/to/workspace
 
 # 只读比对内存渲染结果与磁盘 site-baseline.json，不写任何文件
-npx skill-family-doc-render@0.8.0 --check
+npx skill-family-doc-render@0.8.1 --check
 
 # 仅对指定名称的仓库渲染或检查
-npx skill-family-doc-render@0.8.0 --repo <name>
+npx skill-family-doc-render@0.8.1 --repo <name>
 
 # 先检查目标渲染文件均已纳入 Git 索引跟踪，通过后再渲染（配合 --check 则全程只读）
-npx skill-family-doc-render@0.8.0 --assert-git
-npx skill-family-doc-render@0.8.0 --check --assert-git
+npx skill-family-doc-render@0.8.1 --assert-git
+npx skill-family-doc-render@0.8.1 --check --assert-git
 
 # 查询或刷新受监控产品输入的覆盖快照（site-coverage-lock.json）
-npx skill-family-doc-render@0.8.0 --status --repo <name>
-npx skill-family-doc-render@0.8.0 --refresh-coverage --repo <name>
+npx skill-family-doc-render@0.8.1 --status --repo <name>
+npx skill-family-doc-render@0.8.1 --refresh-coverage --repo <name>
 
 # 纯 Node.js 静态 HTML/CSS 版面溢出抽检（默认评估 320,390,768,1280 像素视口宽度）
-npx skill-family-doc-render@0.8.0 --check-layout --repo <name>
-npx skill-family-doc-render@0.8.0 --check-layout --repo <name> --viewports 320,390,768,1280
+npx skill-family-doc-render@0.8.1 --check-layout --repo <name>
+npx skill-family-doc-render@0.8.1 --check-layout --repo <name> --viewports 320,390,768,1280
 
 # 扫描技能指令与公开文档中的过时限制词及失效引用
-npx skill-family-doc-render@0.8.0 --check-stale-limits --repo <name>
+npx skill-family-doc-render@0.8.1 --check-stale-limits --repo <name>
 
 # 发布前只读综合检查（可附 --conclusion-output 新建证明 JSON）
-npx skill-family-doc-render@0.8.0 --check-project --repo <name>
-npx skill-family-doc-render@0.8.0 --check-project --repo <name> --conclusion-output /absolute/path/conclusion.json
+npx skill-family-doc-render@0.8.1 --check-project --repo <name>
+npx skill-family-doc-render@0.8.1 --check-project --repo <name> --conclusion-output /absolute/path/conclusion.json
 
 # 在任意目录只读核验已保存的文档检查证明（不重新扫描项目）
-npx skill-family-doc-render@0.8.0 --read-proof --proof-root /absolute/proof-root --proof relative/conclusion.json
+npx skill-family-doc-render@0.8.1 --read-proof --proof-root /absolute/proof-root --proof relative/conclusion.json
 ```
 
 ### 退出码约定
@@ -131,7 +131,7 @@ npx skill-family-doc-render@0.8.0 --read-proof --proof-root /absolute/proof-root
 Apache-2.0
 
 <!-- release-skill:capability:safe-first-command -->
-> **安全起点：** 在官方 npm registry 确认版本可用后，可在包含 `public-release.json` 的目录运行 `npx skill-family-doc-render@0.8.0 --check-project --repo <name>`。该命令全程只读：在内存中校验渲染结果并与磁盘 `site-baseline.json` 比对，不改写目标目录、不发起网络请求、不读取凭据，且 Git 状态查询统一设置 `GIT_OPTIONAL_LOCKS=0` 以保持 `.git/index` 原字节不变。
+> **安全起点：** 在官方 npm registry 确认版本可用后，可在包含 `public-release.json` 的目录运行 `npx skill-family-doc-render@0.8.1 --check-project --repo <name>`。该命令全程只读：在内存中校验渲染结果并与磁盘 `site-baseline.json` 比对，不改写目标目录、不发起网络请求、不读取凭据，且 Git 状态查询统一设置 `GIT_OPTIONAL_LOCKS=0` 以保持 `.git/index` 原字节不变。
 
 <!-- release-skill:capability:external-write-boundary -->
 > **外部写入边界：** 默认渲染仅在目标目录同级创建受控暂存目录并原子替换 `site.target`；`--refresh-coverage` 仅原子更新声明的覆盖锁文件；`--check`、`--status`、`--check-layout`、`--check-stale-limits`、`--read-proof` 与不带 `--conclusion-output` 的 `--check-project` 均不写任何文件；传入 `--conclusion-output` 时仅新建该证明文件且拒绝覆盖已有文件。CLI 不执行任何 Git 写操作或网络写入，写盘前泄漏扫描一旦命中私有字面量立即中止。
