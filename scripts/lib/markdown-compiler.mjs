@@ -364,8 +364,8 @@ function registerAsset(src, assets, label) {
     || normalized.includes('%2e')
     || normalized.includes('%2E')
     || !SAFE_ASSET_EXT.test(normalized)
-    || normalized.startsWith('assets/editorial/')
-    || ['assets/theme.css', 'assets/site.js', 'assets/mark.svg', 'assets/search-index.json'].includes(normalized)
+    || normalized.toLowerCase().startsWith('assets/editorial/')
+    || ['assets/theme.css', 'assets/site.js', 'assets/mark.svg', 'assets/search-index.json'].includes(normalized.toLowerCase())
   ) {
     fail(`${label} asset src must reference a contained file inside assets/ (${normalized})`);
   }
@@ -718,7 +718,7 @@ export function compileMarkdown(source, { pageId, tokens = {} }) {
   const assetList = [...assets].sort();
   return {
     blocks,
-    images: assetList.filter((path) => path.endsWith('.svg')),
+    images: assetList.filter((path) => path.toLowerCase().endsWith('.svg')),
     assets: assetList,
   };
 }

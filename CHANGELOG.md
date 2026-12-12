@@ -1,5 +1,11 @@
 # 变更日志
 
+## 0.9.0 - 2026-12-12
+
+- **工作台知识站三文档单一事实源（`DOC3` / `REQ-DOCS-002`）**：新增 `readme-toc-sync.mjs` 与工作台单受众首屏校验，统一 README、手册目录与在线知识站导航口径，自动拦截孤立入口与双头维护。
+- **低认知负荷视觉灯箱与版面深度自检**：升级 `modern` 主题原生灯箱（`site.js` / `theme.css`）与 `layout-overflow.mjs` 视觉负荷静态检查，支持架构图与高密度配图无损缩放查阅，防止多视口溢出与遮挡。
+- **独立专家评审门禁（`check-expert-review-gate.mjs`）**：接入多席位独立专家审阅收据核验脚本并同步更新 `skill-family-docs-build-site` / `skill-family-docs-check-site` 五宿主技能与适配器副本。
+
 ## 0.8.1 - 2026-12-06
 
 - **同源 SVG 内联与手动深浅主题同步**：`::: diagram` 引用同源 `.svg` 时默认内联渲染，自动隔离局部 `id` 与 CSS 作用域，并将 `@media (prefers-color-scheme: dark)` 同步编译至 `html[data-theme="dark"]` 与系统默认回退规则，彻底消除手动切换浅/深色主题时架构图文字隐身的问题（放大预览弹窗同步克隆内联 SVG）。

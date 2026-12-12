@@ -403,6 +403,40 @@
       });
     }
 
+    // 6b. Progressive-enhancement native lightbox for Markdown figures (.doc-figure img)
+    if (diagramDialog && diagramDialogBody) {
+      function openFigureLightbox(img, title) {
+        const src = img.dataset.lightboxSrc || img.currentSrc || img.getAttribute('src') || '';
+        if (!src) return;
+        if (diagramDialogTitle) diagramDialogTitle.textContent = title;
+        diagramDialogBody.replaceChildren();
+        const fullImg = document.createElement('img');
+        fullImg.className = 'lightbox-image';
+        fullImg.src = src;
+        fullImg.alt = title;
+        diagramDialogBody.append(fullImg);
+        openModal(diagramDialog, img);
+      }
+
+      for (const img of document.querySelectorAll('.doc-figure img')) {
+        if (img.closest('.diagram-body') || img.dataset.figureLightbox === 'true') continue;
+        const caption = img.closest('.doc-figure')?.querySelector('figcaption')?.textContent?.trim();
+        const title = caption || img.getAttribute('alt')?.trim() || '图片预览';
+        img.dataset.figureLightbox = 'true';
+        img.tabIndex = 0;
+        img.setAttribute('role', 'button');
+        img.setAttribute('aria-haspopup', 'dialog');
+        img.setAttribute('aria-label', `放大查看图片：${title}`);
+        img.addEventListener('click', () => openFigureLightbox(img, title));
+        img.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+            event.preventDefault();
+            openFigureLightbox(img, title);
+          }
+        });
+      }
+    }
+
     // 7. Cmd+K / Ctrl+K Full-Text Search (reads data-search-index with ?v=<sha8>!)
     if (searchToggle && searchDialog) {
       const searchInput = get('doc-search-input');

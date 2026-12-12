@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // @feature DOC1 @scenario S-01 S-02
+// @feature DOC3 @scenario S-06 S-07
 // Modern technical documentation design system template (Mintlify / Starlight inspired).
 // Deterministic pure rendering with SHA-256 ?v=<sha8> content-fingerprint cache busting.
 
@@ -249,6 +250,10 @@ function normalizeModel(input) {
   assertNonEmptyString(input.site.title, 'site.title');
   const tagline = input.site.tagline || input.site.description || '';
   const version = input.site.version || '';
+  const productKind = input.site.productKind;
+  if (productKind !== undefined && !['plugin', 'library', 'workbench'].includes(productKind)) {
+    fail(`unsupported site.productKind: ${productKind}`);
+  }
 
   const groups = Array.isArray(input.groups) && input.groups.length
     ? input.groups.map((g) => {
@@ -311,7 +316,12 @@ function normalizeModel(input) {
   }
 
   return {
-    site: { title: input.site.title, tagline, version },
+    site: {
+      title: input.site.title,
+      tagline,
+      version,
+      ...(productKind !== undefined ? { productKind } : {}),
+    },
     groups,
     pages: normalizedPages,
     home: normalizedPages.find((p) => p.isHome),
@@ -870,7 +880,7 @@ function renderPage(model, page, templateHashes, searchHash8) {
       case 'image': {
         const src = versionedUrl(block.src, model.assetHashes);
         const cap = block.alt ? `<figcaption>${escapeHtml(block.alt)}</figcaption>` : '';
-        return `<figure class="doc-figure"><img src="${escapeHtml(src)}" alt="${escapeHtml(block.alt)}" loading="lazy">${cap}</figure>`;
+        return `<figure class="doc-figure"><img src="${escapeHtml(src)}" alt="${escapeHtml(block.alt)}" loading="lazy" data-lightbox-src="${escapeHtml(src)}">${cap}</figure>`;
       }
       case 'diagram': {
         const src = versionedUrl(block.src, model.assetHashes);
@@ -967,6 +977,10 @@ function renderPage(model, page, templateHashes, searchHash8) {
   const groupTitle = model.groups.find((g) => g.id === page.group)?.title || model.site.title;
   const versionBadge = model.site.version ? `<span class="version-pill">v${escapeHtml(model.site.version.replace(/^v/i, ''))}</span>` : '';
   const summaryHtml = page.summary ? `<p class="page-summary">${escapeHtml(page.summary)}</p>` : '';
+  const bodyAttrs = model.site.productKind ? ` data-product-kind="${escapeHtml(model.site.productKind)}"` : '';
+  const articleClass = model.site.productKind === 'workbench' && page.isHome
+    ? 'doc-article is-workbench-home'
+    : 'doc-article';
 
   return `<!doctype html>
 <html lang="zh-CN" data-search-index="assets/search-index.json?v=${searchHash8}">
@@ -979,7 +993,7 @@ function renderPage(model, page, templateHashes, searchHash8) {
   <link rel="stylesheet" href="assets/theme.css?v=${templateHashes['assets/theme.css']}">
   <script src="assets/site.js?v=${templateHashes['assets/site.js']}" defer></script>
 </head>
-<body>
+<body${bodyAttrs}>
   <a class="skip-link" href="#doc-main">跳到正文</a>
   <header class="site-header">
     <div class="header-inner">
@@ -1008,7 +1022,7 @@ function renderPage(model, page, templateHashes, searchHash8) {
         <summary>文档目录</summary>
         <nav aria-label="窄屏文档目录">${nav}</nav>
       </details>
-      <article id="${page.id}" class="doc-article">
+      <article id="${page.id}" class="${articleClass}">
         <header class="page-header">
           <div class="breadcrumb"><span>${escapeHtml(groupTitle)}</span><span aria-hidden="true">/</span><span>${escapeHtml(page.navTitle || page.title)}</span></div>
           <h1>${escapeHtml(page.title)}</h1>

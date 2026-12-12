@@ -61,8 +61,8 @@
             "description": { "type": "string", "minLength": 1, "description": "兼容旧配置的站点描述字段（与 tagline 等效）。" },
             "version": { "type": "string", "minLength": 1, "description": "可选的页眉版本胶囊展示文本（支持 @TOKEN@ 占位符）。" },
             "productKind": {
-              "enum": ["plugin", "library"],
-              "description": "可选的产品形态定位提示字段。"
+              "enum": ["plugin", "library", "workbench"],
+              "description": "可选的产品形态定位提示字段：plugin（技能插件）、library（工程库）、workbench（图形工作台或本地控制台）。"
             }
           }
         },

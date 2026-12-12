@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @feature DOC1 @scenario S-01 S-02 S-03
 // @feature DOC2 @scenario S-04 S-05
+// @feature DOC3 @scenario S-06 S-07
 // 通用 GitHub Pages 知识站渲染器（配置驱动，多仓库）。
 // 遍历 public-release.json 中所有带 site 字段的 repo，渲染各自站点源到目标目录。
 // format 缺省时兼容完整 HTML 注入；显式 markdown-v1 + editorial 时，将受限 Markdown
@@ -57,6 +58,11 @@ import {
   checkStaleRestrictions,
   formatStaleRestrictionsReport,
 } from './lib/stale-restrictions.mjs';
+import {
+  ReadmeTocError,
+  inspectReadmeTocSync,
+  syncReadmeTocFile,
+} from './lib/readme-toc-sync.mjs';
 import { renderModernSite } from '../templates/modern/index.mjs';
 import {
   CHECK_STAGE_IDS,
@@ -658,12 +664,13 @@ async function markdownOutputs(root, repo, dirRel, pagesDoc, tokens) {
   const svgSources = {};
   for (const path of [...contentAssetPaths].sort()) {
     const bytes = await readFileContained(root, join(dirRel, path));
+    const lowerPath = path.toLowerCase();
     let text = '';
-    if (path.endsWith('.svg')) {
+    if (lowerPath.endsWith('.svg')) {
       text = decodeUtf8(bytes, path);
       assertSafeSvg(text, path);
       svgSources[path] = text;
-    } else if (path.endsWith('.html')) {
+    } else if (lowerPath.endsWith('.html')) {
       text = decodeUtf8(bytes, path);
     }
     assetHashes[path] = digestBytes(bytes).slice(0, 8);
@@ -716,6 +723,18 @@ function assertGitTracked(root, repo, targetRel, files) {
   console.log(`[assert-git] ${repo.name}: 全部渲染文件均已被 Git 索引跟踪`);
 }
 
+async function buildRepoTokens(root, sourceAbs, repo) {
+  const version = await pkgVersion(root, repo.source, repo.name);
+  const versionSources = await loadVersionSources(sourceAbs, repo);
+  const tn = tokenName(repo.name);
+  return {
+    [`@${tn}_TAG@`]: (repo.tagPrefix || `${repo.name}-v`) + version,
+    [`@${tn}_VERSION@`]: version,
+    ...(repo.site?.tokens || {}),
+    ...versionSources.tokens,
+  };
+}
+
 // --- 渲染单仓 ---
 async function renderRepo(root, repo, release, leakLiterals, { check, assertGit, inputOnly = false, checkContentContract = false }) {
   const site = repo.site;
@@ -765,15 +784,7 @@ async function renderRepo(root, repo, release, leakLiterals, { check, assertGit,
   }
 
   // 版本占位符：保留按 repo 名自动派生的兼容 token；显式 JSON 版本源最后覆盖静态 token。
-  const version = await pkgVersion(root, repo.source, repo.name);
-  const versionSources = await loadVersionSources(sourceAbs, repo);
-  const tn = tokenName(repo.name);
-  const tokens = {
-    [`@${tn}_TAG@`]: (repo.tagPrefix || `${repo.name}-v`) + version,
-    [`@${tn}_VERSION@`]: version,
-    ...(site.tokens || {}),
-    ...versionSources.tokens,
-  };
+  const tokens = await buildRepoTokens(root, sourceAbs, repo);
   function replaceTokens(s) {
     let out = s;
     for (const [k, v] of Object.entries(tokens)) out = out.split(k).join(String(v));
@@ -819,10 +830,11 @@ async function renderRepo(root, repo, release, leakLiterals, { check, assertGit,
     const assetSrc = resolve(root, dirRel, 'assets');
     if (existsSync(assetSrc)) {
       for (const f of (await readdir(assetSrc)).sort()) {
-        if (['.html', '.css', '.js', '.svg'].includes(extname(f))) {
+        const lowerExt = extname(f).toLowerCase();
+        if (['.html', '.css', '.js', '.svg'].includes(lowerExt)) {
           const bytes = await readFileContained(root, join(dirRel, 'assets', f));
-          const text = extname(f) === '.svg' ? decodeUtf8(bytes, `assets/${f}`) : bytes.toString('utf8');
-          if (extname(f) === '.svg') {
+          const text = lowerExt === '.svg' ? decodeUtf8(bytes, `assets/${f}`) : bytes.toString('utf8');
+          if (lowerExt === '.svg') {
             try {
               assertSafeSvg(text, `assets/${f}`);
             } catch (cause) {
@@ -1010,6 +1022,32 @@ async function assertPublicSitePublishingContract(root, repo) {
           violations.push(
             `公开说明文档 ${readmeRel} 未包含完整的 GitHub Pages 链接文本 ${site.pagesUrl}：请在公开仓库 README 顶部补齐显式 GitHub Pages 在线文档入口`,
           );
+        }
+        const pagesRelInSource = join(site.dir, site.pages);
+        if (existsSync(resolve(sourceRoot, pagesRelInSource))) {
+          const pagesDoc = await readJsonContained(sourceRoot, pagesRelInSource, 'pages.json', repo.name);
+          assertValid(pagesDoc, pagesSchema, `${repo.name} pages.json`);
+          const tokens = await buildRepoTokens(root, sourceRoot, repo);
+          let tocCheck;
+          try {
+            tocCheck = inspectReadmeTocSync({
+              readmeText,
+              pagesDoc,
+              pagesUrl: site.pagesUrl,
+              readmeRel,
+              tokens,
+            });
+          } catch (cause) {
+            if (cause instanceof ReadmeTocError) {
+              throw new RenderError(`[render-public-site] ${repo.name}: ${cause.message}`, cause.exitCode, cause);
+            }
+            throw cause;
+          }
+          if (!tocCheck.ok && tocCheck.drifted) {
+            violations.push(
+              `${tocCheck.message}：请运行 skill-family-doc-render --sync-readme-toc --repo ${repo.name} 同步派生目录`,
+            );
+          }
         }
       }
     }
@@ -1295,10 +1333,10 @@ function projectModeError(flags, message) {
 }
 
   // 闭集解析：允许参数包括 --root <dir> / --check / --assert-git / --status /
-  // --refresh-coverage / --check-project / --conclusion-output <absolute-path> /
-  // --read-proof / --proof-root <root> / --proof <relative> /
-  // --check-layout / --viewports <px,px,...> / --check-stale-limits /
-  // --repo <name> / --help / -h。
+  // --refresh-coverage / --sync-readme-toc / --check-project /
+  // --conclusion-output <absolute-path> / --read-proof / --proof-root <root> /
+  // --proof <relative> / --check-layout / --viewports <px,px,...> /
+  // --strict-visual-load / --check-stale-limits / --repo <name> / --help / -h。
   // 未知选项、游离位置参数、重复取值参数、--repo 缺值或值本身是另一个选项，
   // 均以 RenderError（exit 2）失败，错误信息指出具体参数。不引入 CLI 框架。
   // --help / -h 由 main() 统一呈现：闭集解析先于配置读取与写盘，打印 USAGE_TEXT 后退出 0。
@@ -1315,8 +1353,10 @@ Usage:
                                         read-only coverage status and Git changes
   skill-family-doc-render --refresh-coverage --repo <name>
                                         refresh only site-coverage-lock.json
-  skill-family-doc-render --check-layout [--repo <name>] [--viewports 320,390,768,1280]
-                                        read-only multi-viewport HTML layout overflow inspection
+  skill-family-doc-render --sync-readme-toc [--repo <name>] [--root <dir>]
+                                        atomically sync derived TOC markers in public README files
+  skill-family-doc-render --check-layout [--repo <name>] [--viewports 320,390,768,1280] [--strict-visual-load]
+                                        read-only multi-viewport HTML layout overflow and visual-load inspection
   skill-family-doc-render [--root <dir>] --check-stale-limits [--repo <name>]
                                         read-only stale restriction check across SKILL.md and docs
   skill-family-doc-render --check-project --repo <name>
@@ -1327,9 +1367,9 @@ Usage:
                                         read one docs-family professional conclusion; do not rescan
 
 Reads public-release.json from --root <dir> (defaults to current working directory) except --read-proof.
-退出码约定：0 通过 · 1 检出漂移/覆盖落后/泄漏/死链/版面溢出/过时限制 · 2 配置、参数或语法输入错误。`;
+退出码约定：0 通过 | 1 检出漂移/覆盖落后/泄漏/死链/版面溢出/严格视觉负荷/过时限制 | 2 配置、参数或语法输入错误。`;
 
-async function runLayoutCheck(root, repo, parsedViewports) {
+async function runLayoutCheck(root, repo, parsedViewports, strictVisualLoad) {
   const sourceRoot = await repoSourceRoot(root, repo);
   const targetDir = await containedOrConfig(sourceRoot, repo.site.target, repo.name, 'site.target');
   if (!existsSync(targetDir)) {
@@ -1344,6 +1384,7 @@ async function runLayoutCheck(root, repo, parsedViewports) {
     targetRoot: targetDir,
     pageIds: pagesDoc.pages.map((page) => page.id),
     viewports: parsedViewports,
+    strictVisualLoad,
   });
   const report = formatLayoutOverflowReport(result, repo.name);
   if (result.ok) {
@@ -1351,6 +1392,73 @@ async function runLayoutCheck(root, repo, parsedViewports) {
     return;
   }
   throw new RenderError(report, 1);
+}
+
+async function runSyncReadmeToc(root, repo, leakLiterals) {
+  const site = repo.site || {};
+  if (!isValidHttpsPagesUrl(site.pagesUrl)) {
+    throw configError(
+      repo.name,
+      `--sync-readme-toc 需要有效的 https:// site.pagesUrl，当前值: ${String(site.pagesUrl ?? '(缺失)')}`,
+    );
+  }
+  const sourceRoot = await repoSourceRoot(root, repo);
+  const pagesRel = join(site.dir, site.pages);
+  if (!existsSync(resolve(sourceRoot, pagesRel))) {
+    throw configError(repo.name, `pages.json 未找到: ${pagesRel}`);
+  }
+  const pagesDoc = await readJsonContained(sourceRoot, pagesRel, 'pages.json', repo.name);
+  assertValid(pagesDoc, pagesSchema, `${repo.name} pages.json`);
+  const tokens = await buildRepoTokens(root, sourceRoot, repo);
+
+  const readmePaths = Array.isArray(site.publicReadmePaths) && site.publicReadmePaths.length
+    ? site.publicReadmePaths
+    : ['README.md'];
+
+  let markedCount = 0;
+  let updatedCount = 0;
+  for (const [index, readmeRel] of readmePaths.entries()) {
+    const fieldLabel = site.publicReadmePaths ? `site.publicReadmePaths[${index}]` : 'README.md';
+    if (readmeRel.split('/').includes('..')) {
+      throw configError(repo.name, `${fieldLabel} 不能包含 .. 路径段: ${readmeRel}`);
+    }
+    const readmeAbs = await containedOrConfig(sourceRoot, readmeRel, repo.name, fieldLabel);
+    if (!existsSync(readmeAbs) || !(await stat(readmeAbs)).isFile()) {
+      continue;
+    }
+    let syncRes;
+    try {
+      syncRes = await syncReadmeTocFile({
+        sourceRoot,
+        readmeRel,
+        pagesDoc,
+        pagesUrl: site.pagesUrl,
+        tokens,
+        leakLiterals,
+      });
+    } catch (cause) {
+      if (cause instanceof ReadmeTocError) {
+        throw new RenderError(`[render-public-site --sync-readme-toc] ${repo.name}: ${cause.message}`, cause.exitCode, cause);
+      }
+      throw cause;
+    }
+    if (!syncRes.present) continue;
+    markedCount += 1;
+    if (syncRes.changed) {
+      updatedCount += 1;
+      console.log(`[render-public-site --sync-readme-toc] ${repo.name}: 已同步派生目录 -> ${readmeRel}`);
+    } else {
+      console.log(`[render-public-site --sync-readme-toc] ${repo.name}: 派生目录已最新（无写入） -> ${readmeRel}`);
+    }
+  }
+
+  if (markedCount === 0) {
+    throw configError(
+      repo.name,
+      `未在目标公开 README（${readmePaths.join(', ')}）中找到 <!-- doc-render:toc:start --> / <!-- doc-render:toc:end --> 标记区`,
+    );
+  }
+  return { markedCount, updatedCount };
 }
 
 async function runStaleLimitsCheck(root, repo) {
@@ -1370,9 +1478,11 @@ function parseArgs(argv) {
     assertGit: false,
     status: false,
     refreshCoverage: false,
+    syncReadmeToc: false,
     checkProject: false,
     readProof: false,
     checkLayout: false,
+    strictVisualLoad: false,
     checkStaleLimits: false,
     rootArg: null,
     repoArg: null,
@@ -1394,12 +1504,16 @@ function parseArgs(argv) {
       flags.status = true;
     } else if (arg === '--refresh-coverage') {
       flags.refreshCoverage = true;
+    } else if (arg === '--sync-readme-toc') {
+      flags.syncReadmeToc = true;
     } else if (arg === '--check-project') {
       flags.checkProject = true;
     } else if (arg === '--read-proof') {
       flags.readProof = true;
     } else if (arg === '--check-layout') {
       flags.checkLayout = true;
+    } else if (arg === '--strict-visual-load') {
+      flags.strictVisualLoad = true;
     } else if (arg === '--check-stale-limits') {
       flags.checkStaleLimits = true;
     } else if (arg === '--help' || arg === '-h') {
@@ -1434,6 +1548,9 @@ function parseArgs(argv) {
   if (flags.viewports !== null && !flags.checkLayout) {
     throw new RenderError('[render-public-site] 参数错误: --viewports 只能与 --check-layout 一起使用', 2);
   }
+  if (flags.strictVisualLoad && !flags.checkLayout) {
+    throw new RenderError('[render-public-site] 参数错误: --strict-visual-load 只能与 --check-layout 一起使用', 2);
+  }
   if (flags.viewports !== null) {
     try {
       flags.parsedViewports = parseViewportList(flags.viewports);
@@ -1441,10 +1558,13 @@ function parseArgs(argv) {
       throw new RenderError(`[render-public-site] 参数错误: ${cause.message}`, 2, cause);
     }
   }
-  if (flags.checkLayout && (flags.check || flags.assertGit || flags.status || flags.refreshCoverage || flags.checkProject || flags.readProof || flags.checkStaleLimits || flags.help || flags.conclusionOutput)) {
+  if (flags.syncReadmeToc && (flags.check || flags.assertGit || flags.status || flags.refreshCoverage || flags.checkProject || flags.readProof || flags.checkLayout || flags.checkStaleLimits || flags.help || flags.conclusionOutput)) {
+    throw new RenderError('[render-public-site] 参数错误: --sync-readme-toc 不能与其他检查、覆盖、证明或帮助选项组合', 2);
+  }
+  if (flags.checkLayout && (flags.check || flags.assertGit || flags.status || flags.refreshCoverage || flags.syncReadmeToc || flags.checkProject || flags.readProof || flags.checkStaleLimits || flags.help || flags.conclusionOutput)) {
     throw new RenderError('[render-public-site] 参数错误: --check-layout 不能与其他检查、覆盖、证明或帮助选项组合', 2);
   }
-  if (flags.checkStaleLimits && (flags.check || flags.assertGit || flags.status || flags.refreshCoverage || flags.checkProject || flags.readProof || flags.checkLayout || flags.help || flags.conclusionOutput)) {
+  if (flags.checkStaleLimits && (flags.check || flags.assertGit || flags.status || flags.refreshCoverage || flags.syncReadmeToc || flags.checkProject || flags.readProof || flags.checkLayout || flags.help || flags.conclusionOutput)) {
     throw new RenderError('[render-public-site] 参数错误: --check-stale-limits 不能与其他检查、覆盖、证明或帮助选项组合', 2);
   }
   if (flags.status && flags.refreshCoverage) {
@@ -1495,9 +1615,11 @@ export async function main(argv = process.argv.slice(2), { cwd = process.cwd() }
     assertGit,
     status,
     refreshCoverage,
+    syncReadmeToc,
     checkProject: projectCheck,
     readProof,
     checkLayout,
+    strictVisualLoad,
     checkStaleLimits,
     rootArg,
     repoArg,
@@ -1616,7 +1738,8 @@ export async function main(argv = process.argv.slice(2), { cwd = process.cwd() }
     try {
       if (status) await reportCoverageStatus(root, repo);
       else if (refreshCoverage) await refreshCoverageLock(root, repo);
-      else if (checkLayout) await runLayoutCheck(root, repo, parsedViewports);
+      else if (syncReadmeToc) await runSyncReadmeToc(root, repo, leakLiterals);
+      else if (checkLayout) await runLayoutCheck(root, repo, parsedViewports, strictVisualLoad);
       else if (checkStaleLimits) await runStaleLimitsCheck(root, repo);
       else if (projectCheck) {
         let scanError = null;
