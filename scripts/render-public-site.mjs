@@ -146,6 +146,7 @@ function configError(name, message, cause) {
 }
 
 async function repoSourceRoot(root, repo) {
+  if (repo.source === '.') return root;
   const classification = classifyPathInput(repo.source);
   if (!classification.ok) {
     throw configError(repo.name, `repo.source 非法 (${classification.kind}): ${repo.source}`);
@@ -466,7 +467,7 @@ async function listTargetFiles(rootAbs) {
     for (const e of await readdir(d, { withFileTypes: true })) {
       const fp = join(d, e.name);
       if (e.isDirectory()) await walk(fp);
-      else out.push(relative(rootAbs, fp));
+      else out.push(relative(rootAbs, fp).replaceAll('\\', '/'));
     }
   }
   await walk(rootAbs);
@@ -696,7 +697,8 @@ async function markdownOutputs(root, repo, dirRel, pagesDoc, tokens) {
 }
 
 function assertGitTracked(root, repo, targetRel, files) {
-  const expected = files.map((f) => `${targetRel}/${f}`);
+  const targetPosix = targetRel.replaceAll('\\', '/');
+  const expected = files.map((f) => `${targetPosix}/${f}`);
   let missing = 0;
   for (const f of expected) {
     try {
@@ -744,9 +746,9 @@ async function renderRepo(root, repo, release, leakLiterals, { check, assertGit,
   const sourceAbs = resolve(root, repo.source);
   const dirAbs = resolve(root, dirRel);
   const targetAbs = resolve(root, targetRel);
-  const rootSourceRel = relative(root, sourceAbs);
-  const sourceTargetRel = relative(sourceAbs, targetAbs);
-  const sourceDirRel = relative(sourceAbs, dirAbs);
+  const rootSourceRel = relative(root, sourceAbs).replaceAll('\\', '/');
+  const sourceTargetRel = relative(sourceAbs, targetAbs).replaceAll('\\', '/');
+  const sourceDirRel = relative(sourceAbs, dirAbs).replaceAll('\\', '/');
   const contained = (rel) => rel !== '' && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('/');
   const overlaps = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
   if (!(rootSourceRel === '' || contained(rootSourceRel)) || !contained(sourceTargetRel) || !contained(sourceDirRel) || overlaps(sourceTargetRel, sourceDirRel)) {

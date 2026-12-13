@@ -514,7 +514,7 @@ async function loadPageCss(targetDir, pagePath, rawHtml, cache) {
     const cleanHref = href.split('#', 1)[0].split('?', 1)[0];
     try {
       const cssAbs = await resolveContained(targetDir, relative(targetDir, resolve(dirname(pagePath), cleanHref)));
-      const cssRel = relative(targetDir, cssAbs);
+      const cssRel = relative(targetDir, cssAbs).replaceAll('\\', '/');
       if (!cache.has(cssRel)) {
         const text = await readFileContained(targetDir, cssRel, { encoding: 'utf8' });
         cache.set(cssRel, analyzeStylesheet(text));

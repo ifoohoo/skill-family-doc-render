@@ -1,5 +1,11 @@
 # 变更日志
 
+## 0.9.1 - 2026-12-13
+
+- **Windows 路径分隔符统一归一化**：修复 `render-public-site.mjs`（`listTargetFiles`、`assertGitTracked` 及收容/重叠判定）与 `layout-overflow.mjs`（`cssRel`）在 Windows 上使用原生反斜杠导致 `--check` 误报 `assets\mark.svg` 漂移的问题。
+- **Windows 单仓根目录 `source: "."` 兼容**：修复 `repoSourceRoot` 在 `win32` 下先调用 `classifyPathInput(".")` 导致 `--check-layout` / `--check-project` 误拒根目录仓库的问题，已在真实 Windows 11 虚拟机回归验证通过。
+- **配置同步脚本缩进兼容**：`scripts/check-public-config-sync.mjs` 兼容 `release-skill` 序列化后的 YAML 缩进格式。
+
 ## 0.9.0 - 2026-12-12
 
 - **工作台知识站三文档单一事实源（`DOC3` / `REQ-DOCS-002`）**：新增 `readme-toc-sync.mjs` 与工作台单受众首屏校验，统一 README、手册目录与在线知识站导航口径，自动拦截孤立入口与双头维护。
